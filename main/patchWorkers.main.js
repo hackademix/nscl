@@ -615,7 +615,7 @@
         args[1] = toDOMString(args[1]);
       } else {
         args[1] = normalizeOptions(args[1], isWorker);
-        isModule = isWorker && args[1].type === "module";
+        isModule ||= args[1]?.type === "module";
       }
 
       let url;

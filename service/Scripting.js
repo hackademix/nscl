@@ -48,7 +48,8 @@ globalThis.Scripting ||= (() => {
   async function wrapResults(results, target) {
     let {frameId, frameIds, allFrames} = target;
     if (allFrames) {
-      frameIds = (await browser.webNavigation.getAllFrames()).map(f => f.id);
+      const { tabId } = target;
+      frameIds = (await browser.webNavigation.getAllFrames({tabId})).map(f => f.id);
     } else if (frameIds && frameId !== undefined) {
       frameIds = undefined;
     }

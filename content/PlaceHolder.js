@@ -260,7 +260,14 @@ var PlaceHolder = (() => {
       Theme.update(replacement);
 
       element.replaceWith(replacement);
-
+      if (!this.request.offscreen) {
+        setTimeout(() => {
+          if (!replacement.isConnected) {
+            this.request.offscreen = true;
+            this.replace(null);
+          }
+        }, 500);
+      }
       // do our best to bring it to front
       for (let p = replacement; (p = p.parentElement) && p != document.body;) {
         p.classList.add("__ns__pop2top");

@@ -549,7 +549,7 @@
           }
         });
       } catch (e) {
-        error(e);
+        error(e); // DEV_ONLY
       }
     }
 

@@ -102,7 +102,7 @@ ns.on("capabilities", event => {
       const bc = new BroadcastChannel(channelID);
       bc.onmessage = notifyWebGL;
     } catch (e) {
-      console.error(e, `Cannot use BroadCastChannel ${channelID} - but we're fine.`);
+      console.error(e, `Cannot use BroadCastChannel ${channelID} - but we're fine.`); // DEV_ONLY
     }
     const workersPatch = () => {
       const { OffscreenCanvas: CanvasClass } = globalThis;
@@ -150,7 +150,7 @@ ns.on("capabilities", event => {
               apply(postMessage, bc, [{}]);
               apply(close, bc, []);
             } catch (e) {
-              // Cannot use BroadcastChannel, but we're fine.
+              console.error(e, `Cannot use BroadCastChannel ${channelID} - but we're fine.`); // DEV_ONLY
             }
             return null;
           }

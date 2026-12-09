@@ -84,14 +84,18 @@ globalThis.patchWorkers = (() => {
   }
 
   const bcID = uuid();
-  const bc = new BroadcastChannel(bcID);
-  bc.addEventListener("message", ({ data: msg }) => {
-    switch (msg.type) {
-      case "patchUrl":
-        handlePatchUrl(msg, bc);
-        break;
-    }
-  });
+  try {
+    const bc = new BroadcastChannel(bcID);
+    bc.addEventListener("message", ({ data: msg }) => {
+      switch (msg.type) {
+        case "patchUrl":
+          handlePatchUrl(msg, bc);
+          break;
+      }
+    });
+  } catch (e) {
+    console.error(e, `Cannot use BroadCastChannel ${bcID} - but we're fine.`); // DEV_ONLY
+  }
 
   let initMain = port => {
     initMain.port ??= port;

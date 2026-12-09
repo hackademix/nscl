@@ -55,7 +55,7 @@
 
       const regexpExec = RegExp.prototype.exec;
       const dateNow = Date.now;
-      const webglPattern = /webgl/i;
+      const webglPattern = /webg/i; // (webgl2?|webgpu)
       const portPostMessage = port.postMessage;
       const documentRef = unwrappedScope.document;
       const documentContains = documentRef?.contains;

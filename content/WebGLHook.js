@@ -116,7 +116,7 @@ ns.on("capabilities", event => {
       const { apply } = Reflect;
 
       const regexpExec = RegExp.prototype.exec;
-      const webglPattern = /webgl/i;
+      const webglPattern = /webg/i; // (webgl2?|webgpu)
       const { BroadcastChannel } = globalThis;
       const { postMessage, close } = BroadcastChannel.prototype;
 

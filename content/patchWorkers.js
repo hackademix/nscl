@@ -2,7 +2,7 @@
 /*
  * NoScript Commons Library
  * Reusable building blocks for cross-browser security/privacy WebExtensions.
- * Copyright (C) 2020-2024 Giorgio Maone <https://maone.net>
+ * Copyright (C) 2020-2026 Giorgio Maone <https://maone.net>
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
@@ -83,24 +83,10 @@ globalThis.patchWorkers = (() => {
     });
   }
 
-  const bcID = uuid();
-  try {
-    const bc = new BroadcastChannel(bcID);
-    bc.addEventListener("message", ({ data: msg }) => {
-      switch (msg.type) {
-        case "patchUrl":
-          handlePatchUrl(msg, bc);
-          break;
-      }
-    });
-  } catch (e) {
-    console.error(e, `Cannot use BroadCastChannel ${bcID} - but we're fine.`); // DEV_ONLY
-  }
-
   let initMain = port => {
     initMain.port ??= port;
     if (initMain.port && patches.size) {
-      initMain.port.postMessage({ type: "init", bcID });
+      initMain.port.postMessage({ type: "init", });
       initMain = () => { }; // one-time
     }
   };
@@ -114,9 +100,6 @@ globalThis.patchWorkers = (() => {
         case "propagate":
           // This is almost duplicated in patchWorker.main.js / modifyContext itself
           propagator = `
-            const createFailSafe = ${msg.createFailSafe};
-            const failSafe = createFailSafe();
-            const bcID = "${bcID}";
             const modifyContext = ${msg.modifyContext};
             modifyContext(null, {});
           `;

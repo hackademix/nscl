@@ -224,19 +224,30 @@
         // account for nested workers
         patchInfo = byOrigin?.get(initiatorOrigin);
         if (!patchInfo) {
-          if (tabId == -1) {
-            // we don't have any document to get the patch from
-            return;
-          }
-          try {
-            const patch = await browser.tabs.sendMessage(tabId,
-              { __getWorkerPatch__: {} },
-              { frameId }
-            );
+          let patch;
+          const msg = { __getWorkerPatch__: { origin: documentOrigin } };
+          const getWorkerPatch = async (tabId, opts = {}) => {
+            const patch = await browser.tabs.sendMessage(tabId, msg, opts);
             if (!patch) {
-              return;
+              throw new Error(`No patch found for ${documentOrigin} in tab ${tabId}.`);
             }
-          } catch (e) {
+            return patch;
+          }
+          if (tabId == -1) {
+            try {
+              patch = await Promise.any(
+                (await browser.tabs.query({}))
+                  .map(t => getWorkerPatch(t.id))
+              );
+            } catch (e) {
+            }
+          } else {
+            try {
+              patch = await getWorkerPatch(tabId, { frameId })
+            } catch (e) {
+            }
+          }
+          if (!patch) {
             return;
           }
           patchInfo = updatePatch(patch, tabId, documentOrigin, url);

@@ -24,19 +24,19 @@
 {
   const { console, patchWindow, exportFunction } = Worlds.main;
 
-  // Self-contained factory, so its source can be propagated to nested workers.
   const createFailSafe = () => {
     const { Map, Promise, URL, Error, document, location, Reflect, Object } = globalThis;
     const { apply } = Reflect;
     const { get: mapGet, set: mapSet } = Map.prototype;
     const { getOwnPropertyDescriptor } = Object;
-    const urlHrefGetter = URL?.prototype
-        && apply(getOwnPropertyDescriptor, Object, [URL.prototype, "href"])?.get;
+    const urlOriginGetter = getOwnPropertyDescriptor(URL.prototype, "origin")?.get;
     const baseURI = document?.baseURI || location?.href;
-    const urls = new Map();
+    const origins = new Map();
 
     const getResolver = url => {
-      let resolver = apply(mapGet, urls, [url]);
+      url = normalizeURL(url);
+      const origin = url ? apply(urlOriginGetter, url, []) : "null";
+      let resolver = apply(mapGet, origins, [origin]);
       if (!resolver) {
         let resolve, reject;
         const promise = new Promise((ok, ko) => {
@@ -44,7 +44,10 @@
           reject = ko;
         });
         resolver = { promise, resolve, reject };
-        apply(mapSet, urls, [url, resolver]);
+        if (origin == "null") {
+          resolve();
+        }
+        apply(mapSet, origins, [origin, resolver]);
       }
 
       return resolver;
@@ -52,18 +55,18 @@
 
     const normalizeURL = url => {
       try {
-        return apply(urlHrefGetter, new URL(url, baseURI), []);
+        return new URL(url, baseURI);
       } catch (e) {
         console.error(`Could not resolve ${url} to an absolute URL!`);
-        return url;
       }
+      return null;
     };
 
     return {
       add(url) {
         console.debug(`failSafe.add("${url}")`); // DEV_ONLY
         // always use an absolute URL, because it's what ok() and cancel() will get
-        return getResolver(normalizeURL(url)).promise;
+        return getResolver(url).promise;
       },
       ok(url) {
         console.debug(`failSafe.ok("${url}")`, getResolver(url)); // DEV_ONLY
@@ -90,7 +93,7 @@
       const { apply, construct, get, set } = Reflect;
       // Not RegExp.prototype.test(): it looks up "exec" on the regexp at call time.
       const { exec: regexpExec } = RegExp.prototype;
-      const inlineURLPattern = /^(?:data|blob):/;
+      const dataURLPattern = /^data:/;
       const { has: mapHas, get: mapGet, set: mapSet, forEach: mapForEach } = Map.prototype;
       const { push: arrayPush, forEach: arrayForEach } = Array.prototype;
       const { then: promiseThen } = Promise.prototype;
@@ -128,7 +131,7 @@
           construct(target, args) {
             if (args.length &&
               (args[0] = `${args[0]}`) &&
-              apply(regexpExec, inlineURLPattern, [args[0]]) !== null
+              apply(regexpExec, dataURLPattern, [args[0]]) !== null
             ) {
               return apply(construct, Reflect, [original, args]);
             }
@@ -315,7 +318,6 @@
 
 
   let parentPatch;
-  let bcID;
 
   const modifyContext = (w, { port, xray }) => {
     if (!globalThis.Worker) {
@@ -335,7 +337,6 @@
       Proxy,
       Promise,
       TrustedTypePolicyFactory,
-      BroadcastChannel,
       TrustedTypePolicy,
       RegExp,
       Set,
@@ -530,32 +531,10 @@
       return construct(target, xray?.unwrap(args) || args);
     };
 
-    let bc;
-    let bcPostMessage;
     const portPostMessage = port?.postMessage;
-
-    if (!port && bcID && location.protocol != "data:") {
-      try {
-        bc = new BroadcastChannel(bcID);
-        bcPostMessage = bc.postMessage;
-        bc.addEventListener("message", ({ data: msg }) => {
-          switch (msg.type) {
-            case "patchedUrl":
-              failSafe.ok(msg.url);
-            break;
-            case "cancelUrl":
-              failSafe.cancel(msg.url);
-            break;
-          }
-        });
-      } catch (e) {
-        error(e); // DEV_ONLY
-      }
-    }
 
     const sendMessage = message => {
       if (port) return apply(portPostMessage, port, [message]);
-      if (bc) return apply(bcPostMessage, bc, [message]);
     };
 
     const patchRemoteWorkerScript = (url, isServiceOrShared) =>
@@ -569,7 +548,6 @@
       apply(portPostMessage, port, [{
         type: "propagate",
         modifyContext: apply(fnToString, modifyContext, []),
-        createFailSafe: apply(fnToString, createFailSafe, []),
       }]);
     }
 
@@ -655,9 +633,6 @@
           patch = `
             const parentPatch = ${apply(fnToString, patch, [])};
             {
-              const createFailSafe = ${apply(fnToString, createFailSafe, [])};
-              const failSafe = createFailSafe();
-              const bcID = "${bcID}";
               const modifyContext = ${apply(fnToString, modifyContext, [])};
               modifyContext(null, {});
             }
@@ -707,18 +682,22 @@
 
         const workerSrc = loadWorkerSrc();
         if (workerSrc !== null) {
+          const isData = getURLProtocol(url) == "data:";
           if (isModule) {
             patch = `import "${
-              getURLProtocol(url) == "data:"
+              isData
                 ? `data:application/javascript,${encodeURIComponent(patch)}`
                 : createObjectURL(scriptBlob(patch))
             }"`;
           }
-
-          args[0] = getURLProtocol(url) === "data:"
+          args[0] = isData
             ? `data:application/javascript,${encodeURIComponent(`${patch};${workerSrc}`)}`
             : createObjectURL(scriptBlob(patch, ";\n", workerSrc));
-
+          const origin = getURLOrigin(url);
+          if (origin != "null") {
+            // preempt nested remote URL workers loaded from blob: parents
+            patchRemoteWorkerScript(origin, isServiceOrShared);
+          }
           return createPatched(target, args);
         }
       }
@@ -786,6 +765,7 @@
     }
 
     // Intercept service worker registration
+    // (we don't care about nested workers where there's no xray but we already hooked from the document by origin).
     if (xray && ServiceWorkerContainer) {
       const { origin } = location;
       const { unregister, update } = ServiceWorkerRegistration.prototype;
@@ -832,7 +812,6 @@
       console.debug("patchWorkers.main message", msg); // DEV_ONLY
       switch (msg.type) {
         case "init":
-          bcID = msg.bcID;
           proxyWorkers();
           patchWindow(modifyContext, { port });
         break;

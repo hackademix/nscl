@@ -89,14 +89,14 @@
       // Chromium only
 
       // Capture intrinsics before page code gets a chance to tamper with them.
-      const { Map, Reflect, RegExp, Array, Promise, Proxy, Object, Function, MessagePort } = globalThis;
+      const { Array, EventTarget, Function, Map, MessagePort, Object, Promise, Proxy, Reflect, RegExp } = globalThis;
       const { apply, construct, get, set } = Reflect;
       // Not RegExp.prototype.test(): it looks up "exec" on the regexp at call time.
       const { exec: regexpExec } = RegExp.prototype;
       const dataURLPattern = /^data:/;
-      const { has: mapHas, get: mapGet, set: mapSet, forEach: mapForEach } = Map.prototype;
       const { push: arrayPush, forEach: arrayForEach } = Array.prototype;
       const { then: promiseThen } = Promise.prototype;
+      const eventTargetPrototype = EventTarget.prototype;
 
       const Originals = {
         Worker: window.Worker,
@@ -118,12 +118,21 @@
         const isSharedWorker = original === Originals.SharedWorker;
 
         // Cache the instance methods used by the proxy.
-        const instanceMethods = Object.create(null);
+        const replayMethods = Object.create(null);
+        const eventMethods = Object.create(null);
         for (const name of [
           "postMessage", "terminate",
           "addEventListener", "removeEventListener", "dispatchEvent"
         ]) {
-          instanceMethods[name] = originalPrototype[name];
+          const method = originalPrototype[name];
+          if (method === eventTargetPrototype[name]) {
+            eventMethods[name] = method;
+            if (name == "dispatchEvent") {
+              // we dont' want to replay this sync method
+              continue;
+            }
+          }
+          replayMethods[name] = method;
         }
 
         return originalPrototype.constructor = new Proxy(original, {
@@ -138,36 +147,17 @@
 
             let realInstance = null;
             const instQueue = [];
-            const instListeners = new Map();
 
             // Setup Port Proxy specifically for SharedWorker
             let realPort = null;
             const portQueue = [];
-            const portListeners = new Map();
 
             const portProxy = isSharedWorker ? new Proxy({}, {
               __proto__: null,
               get(t, prop) {
-                if (realPort) return apply(get, Reflect, [realPort, prop]);
-
                 const method = portMethods[prop];
                 if (typeof method === "function") {
                   return (...mArgs) => {
-                    if (prop === "addEventListener") {
-                      const type = mArgs[0];
-                      let list;
-                      if (apply(mapHas, portListeners, [type])) {
-                        list = apply(mapGet, portListeners, [type]);
-                      } else {
-                        list = [];
-                        apply(mapSet, portListeners, [type, list]);
-                      }
-                      apply(arrayPush, list, [{
-                        fn: mArgs[1],
-                        opts: mArgs[2]
-                      }]);
-                    }
-
                     if (realPort) {
                       return apply(method, realPort, mArgs);
                     }
@@ -178,16 +168,19 @@
                   };
                 }
 
-                return apply(get, Reflect, [t, prop]);
+                return apply(get, Reflect, [realPort || t, prop]);
               },
 
               set(t, prop, value) {
                 if (realPort) return apply(set, Reflect, [realPort, prop, value]);
 
-                apply(arrayPush, portQueue, [
-                  p => { p[prop] = value; }
-                ]);
-                return true;
+                const result = apply(set, Reflect, [t, prop, value]);
+                if (result) {
+                  apply(arrayPush, portQueue, [
+                    p => { p[prop] = value; }
+                  ]);
+                }
+                return result;
               }
             }) : null;
 
@@ -197,33 +190,10 @@
               // If this is a SharedWorker, initialize the port proxy.
               if (isSharedWorker && realInstance.port) {
                 realPort = realInstance.port;
-
-                apply(mapForEach, portListeners, [
-                  (list, type) => {
-                    apply(arrayForEach, list, [
-                      item => apply(portMethods.addEventListener, realPort, [
-                        type, item.fn, item.opts
-                      ])
-                    ]);
-                  }
-                ]);
-
                 apply(arrayForEach, portQueue, [
                   task => task(realPort)
                 ]);
               }
-
-              // Replay instance listeners and actions.
-              apply(mapForEach, instListeners, [
-                (list, type) => {
-                  apply(arrayForEach, list, [
-                    item => apply(instanceMethods.addEventListener, realInstance, [
-                      type, item.fn, item.opts
-                    ])
-                  ]);
-                }
-              ]);
-
               apply(arrayForEach, instQueue, [
                 task => task(realInstance)
               ]);
@@ -231,51 +201,42 @@
 
             apply(promiseThen, failSafe.add(args[0]), [release]);
 
-            return new Proxy({}, {
+            return new Proxy(new EventTarget(), {
               __proto__: null,
               get(t, prop) {
                 // Check reference for SharedWorker port access.
                 if (prop === "port" && isSharedWorker) return portProxy;
-                if (realInstance) return apply(get, Reflect, [realInstance, prop]);
 
-                const method = instanceMethods[prop];
-                if (typeof method === "function") {
+                const method = eventMethods[prop] || replayMethods[prop];
+                if (method) {
                   return (...mArgs) => {
-                    if (prop === "addEventListener") {
-                      const type = mArgs[0];
-                      let list;
-                      if (apply(mapHas, instListeners, [type])) {
-                        list = apply(mapGet, instListeners, [type]);
-                      } else {
-                        list = [];
-                        apply(mapSet, instListeners, [type, list]);
-                      }
-                      apply(arrayPush, list, [{
-                        fn: mArgs[1],
-                        opts: mArgs[2]
-                      }]);
-                    }
-
                     if (realInstance) {
                       return apply(method, realInstance, mArgs);
                     }
-
-                    apply(arrayPush, instQueue, [
-                      inst => apply(method, inst, mArgs)
-                    ]);
+                    const result = prop in eventMethods ? apply(method, t, mArgs) : undefined;
+                    if (prop in replayMethods) {
+                      // queue for later replay on real instance, except dispatchEvent (because synchronous)
+                      apply(arrayPush, instQueue, [
+                        inst => apply(method, inst, mArgs)
+                      ]);
+                    }
+                    return result;
                   };
                 }
 
-                return apply(get, Reflect, [t, prop]);
+                return apply(get, Reflect, [realInstance || t, prop]);
               },
 
               set(t, prop, value) {
                 if (realInstance) return apply(set, Reflect, [realInstance, prop, value]);
 
-                apply(arrayPush, instQueue, [
-                  inst => { inst[prop] = value; }
-                ]);
-                return true;
+                const result = apply(set, Reflect, [t, prop, value]);
+                if (result) {
+                  apply(arrayPush, instQueue, [
+                    inst => { inst[prop] = value; }
+                  ]);
+                }
+                return result;
               },
 
               getPrototypeOf() {

@@ -54,18 +54,22 @@ globalThis.patchWorkers = (() => {
     parentPatch();
   };`
   ;
-  const joinPatches = () => wrap([...patches].join("\n"));
+  const joinPatches = () => patches.size ? wrap([...patches].join("\n")) : '';
 
-  browser.runtime.onMessage.addListener(({ __getWorkerPatch__ }) =>
-    __getWorkerPatch__?.origin == window.origin
-      ? Promise.resolve(
-        __getWorkerPatch__.asBlobUrl
-          ? URL.createObjectURL(new Blob([__getWorkerPatch__.patch || joinPatches()],
-            { type: "application/javascript" }))
-          : joinPatches()
-      )
-      : undefined
-  );
+  browser.runtime.onMessage.addListener(({ __getWorkerPatch__ }) => {
+    if (__getWorkerPatch__?.origin != window.origin) return;
+
+    const patch = __getWorkerPatch__.patch || joinPatches();
+    if (!patch) return;
+
+    return Promise.resolve(
+      __getWorkerPatch__.asBlobUrl
+        ? URL.createObjectURL(new Blob([patch], {
+            type: "application/javascript"
+          }))
+        : patch
+    );
+  });
 
   const handlePatchUrl = (msg, port)  => {
     let {url, isServiceOrShared} = msg;

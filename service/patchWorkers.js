@@ -67,11 +67,11 @@
     if (frameId === 0) cleanup(tabId);
   });
 
-  const updatePatch = (patch, tabId, origin, url) => {
+  const updatePatch = (patchOrInfo, tabId, origin, url) => {
     let byOrigin = patchesByTab.get(tabId);
     if (!byOrigin) patchesByTab.set(tabId, byOrigin = new Map());
     origin = new URL(origin).origin;
-    patch = wrapPatch(patch);
+    const patch = patchOrInfo.patch || wrapPatch(patchOrInfo); // don't double wrap
     let patchInfo = byOrigin.get(origin);
     if (!patchInfo) byOrigin.set(origin, patchInfo = {
       patch,
@@ -155,34 +155,71 @@
     // neutralize potential syntax errors from prepending our patch to hash-bangs
     body = body.replace(/^#!/, "//");
     if (/\b(?:im|ex)port\b[^\(]/.test(body)) {
-      let scheme = globalThis.PATCHWORKERS_DEBUG_SCHEME || await findStaticImportScheme(body);
+      let scheme =
+        globalThis.PATCHWORKERS_DEBUG_SCHEME ||
+        (await findStaticImportScheme(body));
       switch (scheme) {
         case "blob":
-          try {
-            const blobUrl = await browser.tabs.sendMessage(tabId,
-              {
+          const getBlobUrl = async (tabId) => {
+            try {
+              return await browser.tabs.sendMessage(tabId, {
                 __getWorkerPatch__: {
                   origin,
                   asBlobUrl: true,
-                  patch
+                  patch,
                 },
-              },
-            );
-            if (blobUrl) {
-              patch = `import "${blobUrl}";`;
-              break;
+              });
+            } catch (e) {
+              console.error(e); // DEV_ONLY
             }
-          } catch (e) {
-            console.error(e);
+          };
+
+          let blobUrl;
+          if (tabId == -1) {
+            try {
+              for (const { id } of await browser.tabs.query({})) {
+                blobUrl = await getBlobUrl(id);
+                if (blobUrl) break;
+              }
+            } catch (e) {
+              console.error(e); // DEV_ONLY
+            }
+          } else {
+            blobUrl = await getBlobUrl(tabId);
           }
-          // fallback to data: if blobUrl can't be created for this origin
+          if (blobUrl) {
+            patch = `import "${blobUrl}";`;
+            break;
+          }
+        // fallback to data: if blobUrl can't be created for this origin
         case "data":
-          patch = `import "data:text/javascript,${encodeURIComponent(patch)};";`;
-        break;
+          if (!patch) {
+            const getWorkerPatch = async (tabId) =>
+              await browser.tabs.sendMessage(tabId, {
+                __getWorkerPatch__: {
+                  origin,
+                },
+              });
+            try {
+              patch = await (tabId == -1
+                ? Promise.any(
+                    (await browser.tabs.query({})).map((t) =>
+                      getWorkerPatch(t.id),
+                    ),
+                  )
+                : getWorkerPatch(tabId));
+            } catch (e) {
+              console.error(e); // DEV_ONLY
+            }
+          }
+          patch =
+            patch &&
+            `import "data:text/javascript,${encodeURIComponent(patch)};";`;
+          break;
       }
     }
     // concatenate the patch and the body
-    return patch.concat(body);
+    return patch ? patch.concat(body) : body;
   }
 
   const workerCreationListener =({__patchWorkers__}, sender) => {
@@ -252,7 +289,7 @@
           }
           patchInfo = updatePatch(patch, tabId, documentOrigin, url);
         } else {
-          updatePatch(patchInfo.patch, tabId, documentOrigin, url);
+          updatePatch(patchInfo, tabId, documentOrigin, url);
         }
       }
 
